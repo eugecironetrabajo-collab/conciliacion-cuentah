@@ -11,6 +11,7 @@ import {
   verifyLogin,
 } from './auth.js'
 import { movementsToReportCsv } from './report-csv.js'
+import { reportListFilters } from './report-filters.js'
 import {
   auditRows,
   confirmReconciliation,
@@ -250,12 +251,8 @@ app.post('/api/import/:origin', upload.any(), (req, res) => {
 
 app.get('/api/auditoria', (_req, res) => res.json(ok(auditRows())))
 app.get('/api/report', (req, res) => {
-  const rows = listMovements({
-    status: queryString(req.query.estado),
-    origin: queryString(req.query.origen),
-    from: queryString(req.query.desde),
-    to: queryString(req.query.hasta),
-  })
+  const filters = reportListFilters(req.query as Record<string, unknown>)
+  const rows = listMovements(filters)
   res.setHeader('Content-Type', 'text/csv; charset=utf-8')
   res.setHeader('Content-Disposition', 'attachment; filename="conciliacion.csv"')
   res.send(movementsToReportCsv(rows))

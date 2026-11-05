@@ -1146,11 +1146,12 @@ function renderReports(root: HTMLElement) {
   root.innerHTML = `
     ${heading('Exportación', 'Reportes', 'Descargue movimientos para análisis o archivo.')}
     <section class="panel report-card">
-      <div><span class="report-icon">↗</span><h2>Reporte de movimientos</h2><p>El CSV incluye código terminal, terminal/cuenta, Cta. pers., importes, referencias, conciliación y responsable.</p></div>
+      <div><span class="report-icon">↗</span><h2>Reporte de movimientos</h2><p>Por defecto exporta pendientes y conciliados (sin eliminados). El CSV incluye código terminal, terminal/cuenta, Cta. pers., importes, referencias, conciliación y responsable.</p></div>
       <form id="report-form" class="report-form">
-        <label>Estado<select name="estado"><option value="">Todos</option><option>PENDIENTE</option><option>CONCILIADO</option></select></label>
+        <label>Estado<select name="estado"><option value="">Pendientes y conciliados</option><option>PENDIENTE</option><option>CONCILIADO</option><option>ELIMINADO</option></select></label>
         <label>Origen<select name="origen"><option value="">Todos</option><option>BANCO</option><option>LIBRO</option></select></label>
         <label>Desde<input type="date" name="desde"></label><label>Hasta<input type="date" name="hasta"></label>
+        <label class="report-include-deleted"><input type="checkbox" name="incluirEliminados" value="1"> Incluir eliminados</label>
         <button class="button primary">Descargar CSV <span>↓</span></button>
       </form>
     </section>`

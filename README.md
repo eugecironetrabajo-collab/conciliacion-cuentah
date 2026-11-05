@@ -59,7 +59,7 @@ Volver a importar un archivo no duplica movimientos ni ejecuta la conciliación.
 
 ## Reportes
 
-Desde **Reportes** puede descargar un CSV de movimientos filtrados por estado, origen y rango de fechas. El archivo es compatible con Excel e incluye código terminal, terminal/cuenta, Cta. pers., importes, referencias, número de conciliación (si aplica) y el responsable asignado.
+Desde **Reportes** puede descargar un CSV de movimientos filtrados por estado, origen y rango de fechas. Por defecto se exportan **pendientes y conciliados** (sin eliminados); puede marcar **Incluir eliminados** o elegir solo eliminados en el desplegable. El archivo es compatible con Excel e incluye código terminal, terminal/cuenta, Cta. pers., importes, referencias, número de conciliación (si aplica) y el responsable asignado.
 
 ## Auditoría
 

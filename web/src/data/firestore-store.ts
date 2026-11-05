@@ -24,6 +24,7 @@ import { findOrphanReconciledMovements } from '../../../src/reconciliation-integ
 import { filterMovements, parseMovementQuery } from '../../../src/movement-filters.js'
 import { loadDate } from '../../../src/load-date.js'
 import { movementsToReportCsv } from '../../../src/report-csv.js'
+import { reportListFilters } from '../../../src/report-filters.js'
 import type { AdjustmentInput, ImportRow, Movement, Origin, ReconciliationRecord } from '../../../src/types.js'
 import { getFirebaseAuth, getFirestoreDb } from '../firebase-app.js'
 import { importFingerprint, importRowsIntoState, parseFilesForOrigin } from './import-batches.js'
@@ -582,8 +583,15 @@ export async function firestoreAudit() {
 }
 
 export async function firestoreReport(params: URLSearchParams) {
-  const rows = await firestoreGetMovements(`?${params}`)
-  return movementsToReportCsv(rows)
+  await ensureDemoSeeded()
+  await ensureProcessDateBackfill()
+  const rows = await loadAllMovements(true)
+  const query: Record<string, unknown> = {}
+  params.forEach((value, key) => {
+    query[key] = value
+  })
+  const filtered = filterMovements(rows, reportListFilters(query))
+  return movementsToReportCsv(filtered)
 }
 
 export async function firestoreApi<T>(path: string, options?: RequestInit): Promise<T> {
