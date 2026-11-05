@@ -5,6 +5,7 @@ import { getAuditActor } from './auth.js'
 import type { AdjustmentInput, ImportRow, Movement, Origin, ReconciliationRecord } from './types.js'
 import { balanceSummary } from './reconcile.js'
 import { bankBusinessKey, bankMovementAlreadyExists, type BankMatchFields } from './importers.js'
+import { findOrphanReconciledMovements, reconciliationItemDocId } from './reconciliation-integrity.js'
 import { bookFingerprint, bookTerminal, normalizeBookAmounts } from './terminals.js'
 
 const dbPath = resolve(process.env.DB_PATH ?? 'data/conciliacion.db')
@@ -654,6 +655,34 @@ export function reverseReconciliation(id: number, reason: string) {
     `).run(reason.trim(), id)
     recordAudit('DESCONCILIAR', `Conciliación ${id}: ${reason.trim()}`)
     return { reconciliationId: id, restored: reconciliation.movements.filter((row) => !row.isAdjustment).length }
+  })()
+}
+
+function loadReconciliationItemDocIds() {
+  const rows = db.prepare('SELECT reconciliation_id, movement_id FROM reconciliation_items').all() as Array<{
+    reconciliation_id: number
+    movement_id: number
+  }>
+  return new Set(rows.map((row) => reconciliationItemDocId(row.reconciliation_id, row.movement_id)))
+}
+
+export function listOrphanReconciledMovements() {
+  return findOrphanReconciledMovements(listMovements({}), loadReconciliationItemDocIds())
+}
+
+export function repairOrphanReconciledMovements() {
+  const orphans = listOrphanReconciledMovements()
+  if (!orphans.length) return { repaired: 0, ids: [] as number[] }
+  return db.transaction(() => {
+    const update = db.prepare(`
+      UPDATE movements SET status = 'PENDIENTE', reconciliation_id = NULL, pair_id = NULL WHERE id = ?
+    `)
+    for (const row of orphans) {
+      update.run(row.id)
+      const recId = row.reconciliationId ?? row.pairId
+      recordAudit('REPARAR', `Partida ${row.id}: desvinculada de conciliación #${recId} sin ítem`)
+    }
+    return { repaired: orphans.length, ids: orphans.map((row) => row.id) }
   })()
 }
 

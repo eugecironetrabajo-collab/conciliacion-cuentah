@@ -22,6 +22,8 @@ import {
   restoreMovements,
   reverseReconciliation,
   reverseReconciliationPartial,
+  listOrphanReconciledMovements,
+  repairOrphanReconciledMovements,
   statusSummary,
   unreconcile,
   updateMovementAssignee,
@@ -124,6 +126,17 @@ app.post('/api/reconcile', (req, res) => {
       req.body.mode === 'AUTOMATICA' ? 'AUTOMATICA' : 'MANUAL',
     )
     res.json(ok(result))
+  } catch (error) {
+    res.status(400).json({ ok: false, error: error instanceof Error ? error.message : String(error) })
+  }
+})
+app.get('/api/reconciliaciones/huerfanos', (_req, res) => {
+  const orphans = listOrphanReconciledMovements()
+  res.json(ok({ count: orphans.length, ids: orphans.map((row) => row.id) }))
+})
+app.post('/api/reconciliaciones/reparar-huerfanos', (_req, res) => {
+  try {
+    res.json(ok(repairOrphanReconciledMovements()))
   } catch (error) {
     res.status(400).json({ ok: false, error: error instanceof Error ? error.message : String(error) })
   }

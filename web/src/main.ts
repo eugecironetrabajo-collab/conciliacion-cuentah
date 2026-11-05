@@ -336,8 +336,19 @@ function bindAssigneeCells(
 
 async function renderMovements(root: HTMLElement) {
   const rows = await getMovements()
+  let orphanIds = new Set<number>()
+  try {
+    const orphanInfo = await api<{ count: number; ids: number[] }>('/api/reconciliaciones/huerfanos')
+    orphanIds = new Set(orphanInfo.ids)
+  } catch {
+    orphanIds = new Set()
+  }
+  const orphanBanner = orphanIds.size
+    ? `<section class="panel"><p>Las partidas huérfanas muestran «Ver #N» pero no están en el detalle de esa conciliación (p. ej. por cuota Firestore agotada). Repárelas antes de volver a conciliar.</p><button class="button secondary" type="button" id="repair-orphans">Reparar ${orphanIds.size} partida(s) huérfana(s)</button></section>`
+    : ''
   root.innerHTML = `
     ${heading('Consulta de partidas', 'Búsqueda de movimientos', 'Combine filtros y abra una línea conciliada con doble clic para ver su conciliación.')}
+    ${orphanBanner}
     <section class="panel advanced-filters">
       <div class="filter-grid">
         <label>Banco<select id="f-dealer">${dealerOptions}</select></label>
@@ -391,7 +402,15 @@ async function renderMovements(root: HTMLElement) {
       const ref = row.reconciliationId ? ` #${row.reconciliationId}` : ''
       return ` <span class="badge pending">${label}${ref}</span>`
     }
-    document.querySelector('#movement-body')!.innerHTML = visibleItems.map((row) => `<tr data-id="${row.id}" data-date="${row.date}" ${row.reconciliationId ? `data-reconciliation="${row.reconciliationId}" tabindex="0" title="Doble clic para ver conciliación ${row.reconciliationId}"` : ''}>
+    document.querySelector('#movement-body')!.innerHTML = visibleItems.map((row) => {
+      const isOrphan = orphanIds.has(row.id)
+      const recLink = row.reconciliationId && !isOrphan
+      const actionCell = isOrphan
+        ? `<span class="muted" title="Use Reparar huérfanas">Huérfano #${row.reconciliationId}</span>`
+        : row.status === 'CONCILIADO'
+          ? `<button class="text-button" data-open="${row.reconciliationId}">Ver #${row.reconciliationId}</button>`
+          : `<a class="text-button" href="#/conciliar">Conciliar</a>`
+      return `<tr data-id="${row.id}" data-date="${row.date}" ${recLink ? `data-reconciliation="${row.reconciliationId}" tabindex="0" title="Doble clic para ver conciliación ${row.reconciliationId}"` : ''}>
       <td>${selectable(row) ? `<input class="row-check" type="checkbox" data-id="${row.id}" data-status="${row.status}" data-adjustment="${row.isAdjustment ? '1' : '0'}" aria-label="Seleccionar movimiento ${row.id}">` : ''}</td>
       <td class="muted">#${row.id}</td><td><span class="origin-label ${row.origin.toLowerCase()}">${row.origin}</span></td>
       <td>${esc(movementLabel(row.origin, row.dealer, row.sector))}</td>
@@ -399,8 +418,9 @@ async function renderMovements(root: HTMLElement) {
       <td class="mono">${esc(referenceOne(row) || '—')}</td><td class="detail-cell">${esc(row.notes)}</td>
       <td class="number">${row.debitCents ? money(row.debitCents) : '—'}</td><td class="number">${row.creditCents ? money(row.creditCents) : '—'}</td>
       ${assigneeCell(row)}
-      <td>${row.status === 'CONCILIADO' ? `<button class="text-button" data-open="${row.reconciliationId}">Ver #${row.reconciliationId}</button>` : `<a class="text-button" href="#/conciliar">Conciliar</a>`}</td>
-    </tr>`).join('')
+      <td>${actionCell}</td>
+    </tr>`
+    }).join('')
     bindAssigneeCells(root, saveAssignee, () => draw(sourceItems))
     document.querySelectorAll('[data-open]').forEach((button) => button.addEventListener('click', () => openReconciliationDetail(Number((button as HTMLElement).dataset.open), root)))
     document.querySelectorAll('[data-reconciliation]').forEach((row) => {
@@ -486,6 +506,20 @@ async function renderMovements(root: HTMLElement) {
     draw(sourceItems)
   })
   draw(rows)
+  root.querySelector('#repair-orphans')?.addEventListener('click', async () => {
+    try {
+      const result = await api<{ repaired: number; ids: number[] }>('/api/reconciliaciones/reparar-huerfanos', {
+        method: 'POST',
+        body: '{}',
+      })
+      toast(result.repaired
+        ? `${result.repaired} partida(s) reparada(s); quedaron pendientes sin vínculo fantasma`
+        : 'No había partidas huérfanas')
+      await renderMovements(root)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'No se pudo reparar', 'error')
+    }
+  })
   document.querySelector('#f-aplicar')?.addEventListener('click', async () => {
     try {
       const params = new URLSearchParams()

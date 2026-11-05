@@ -114,6 +114,12 @@ Los duplicados históricos cargados **antes** del arreglo de deduplicación del 
 
 Hosting Spark incluye tráfico moderado; Authentication con pocos usuarios no suele ser el cuello de botella frente a Firestore.
 
+### Conciliaciones huérfanas («Ver #N» pero no está en el detalle)
+
+Si una partida muestra **Ver #56** en el listado pero **no aparece** al abrir el detalle de la conciliación #56, el movimiento quedó **huérfano**: el documento tiene `reconciliationId` pero falta la fila en `reconciliation_items`. Suele ocurrir si Firestore agotó escrituras **a mitad** de una reversión parcial o conciliación.
+
+En **Movimientos**, use **Reparar partidas huérfanas** (o `POST /api/reconciliaciones/reparar-huerfanos`). Las partidas vuelven a **PENDIENTE** sin borrar la conciliación #56 ni sus otras partidas. Luego concilie de nuevo el par correcto.
+
 ## 6. Seguridad
 
 `firestore.rules` permite leer/escribir solo usuarios autenticados. Es adecuado para una instalación interna por empresa; no es multi-tenant público.

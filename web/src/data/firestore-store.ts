@@ -20,6 +20,7 @@ import {
   type User,
 } from 'firebase/auth'
 import { automaticProposal, balanceSummary } from '../../../src/reconcile.js'
+import { findOrphanReconciledMovements } from '../../../src/reconciliation-integrity.js'
 import { filterMovements, parseMovementQuery } from '../../../src/movement-filters.js'
 import { loadDate } from '../../../src/load-date.js'
 import type { AdjustmentInput, ImportRow, Movement, Origin, ReconciliationRecord } from '../../../src/types.js'
@@ -223,6 +224,77 @@ export async function firestoreStatus(dealer?: string) {
   }
 }
 
+async function loadReconciliationItemDocIds(fromServer = false) {
+  const snap = fromServer ? await getDocsFromServer(itemsCol()) : await getDocs(itemsCol())
+  return new Set(snap.docs.map((d) => d.id))
+}
+
+export async function firestoreListOrphanReconciledMovements() {
+  const [movements, itemIds] = await Promise.all([loadAllMovements(true), loadReconciliationItemDocIds(true)])
+  return findOrphanReconciledMovements(movements, itemIds)
+}
+
+export async function firestoreRepairOrphans() {
+  const orphans = await firestoreListOrphanReconciledMovements()
+  if (!orphans.length) return { repaired: 0, ids: [] as number[] }
+  await patchMovementFields(orphans.map((row) => ({
+    id: row.id,
+    data: { status: 'PENDIENTE', reconciliationId: null, pairId: null },
+  })))
+  for (const row of orphans) {
+    const verified = await getDocFromServer(doc(movementsCol(), String(row.id)))
+    if (!verified.exists() || verified.data()?.status !== 'PENDIENTE') {
+      throw new Error(`No se pudo reparar la partida ${row.id} en el servidor`)
+    }
+  }
+  const detail = orphans.map((row) => `${row.id}→#${row.reconciliationId ?? row.pairId}`).join(', ')
+  await recordAudit('REPARAR', `Conciliaciones huérfanas: ${detail}`)
+  return { repaired: orphans.length, ids: orphans.map((row) => row.id) }
+}
+
+async function verifyReconciliationPersisted(reconciliationId: number, movementIds: number[], adjustmentId: number | null) {
+  for (const movementId of movementIds) {
+    const itemSnap = await getDocFromServer(doc(itemsCol(), `${reconciliationId}_${movementId}`))
+    if (!itemSnap.exists()) {
+      throw new Error(`Conciliación incompleta: falta el vínculo de la partida ${movementId}`)
+    }
+    const movSnap = await getDocFromServer(doc(movementsCol(), String(movementId)))
+    const data = movSnap.data()
+    if (!movSnap.exists() || data?.status !== 'CONCILIADO' || Number(data.reconciliationId) !== reconciliationId) {
+      throw new Error(`Conciliación incompleta: la partida ${movementId} no quedó conciliada en el servidor`)
+    }
+  }
+  if (adjustmentId) {
+    const itemSnap = await getDocFromServer(doc(itemsCol(), `${reconciliationId}_${adjustmentId}`))
+    const movSnap = await getDocFromServer(doc(movementsCol(), String(adjustmentId)))
+    const data = movSnap.data()
+    if (!itemSnap.exists() || !movSnap.exists() || Number(data?.reconciliationId) !== reconciliationId) {
+      throw new Error(`Conciliación incompleta: el ajuste ${adjustmentId} no se guardó correctamente`)
+    }
+  }
+}
+
+async function rollbackReconciliationWrites(
+  reconciliationId: number,
+  movementIds: number[],
+  adjustmentId: number | null,
+) {
+  const batch = writeBatch(getFirestoreDb())
+  for (const id of movementIds) {
+    batch.delete(doc(itemsCol(), `${reconciliationId}_${id}`))
+  }
+  if (adjustmentId) {
+    batch.delete(doc(itemsCol(), `${reconciliationId}_${adjustmentId}`))
+    batch.delete(doc(movementsCol(), String(adjustmentId)))
+  }
+  await batch.commit()
+  await patchMovementFields(movementIds.map((id) => ({
+    id,
+    data: { status: 'PENDIENTE', reconciliationId: null, pairId: null },
+  })))
+  await deleteDoc(doc(reconciliationsCol(), String(reconciliationId)))
+}
+
 async function getReconciliationRecord(id: number): Promise<ReconciliationRecord | null> {
   const snap = await getDoc(doc(reconciliationsCol(), String(id)))
   if (!snap.exists()) return null
@@ -303,19 +375,27 @@ export async function firestoreConfirmReconciliation(
     reversedAt: null,
     reversalReason: '',
   })
-  const batch = writeBatch(getFirestoreDb())
-  for (const id of uniqueIds) {
-    batch.set(doc(itemsCol(), `${reconciliationId}_${id}`), { reconciliationId, movementId: id, isAdjustment: 0 })
+  try {
+    const batch = writeBatch(getFirestoreDb())
+    for (const id of uniqueIds) {
+      batch.set(doc(itemsCol(), `${reconciliationId}_${id}`), { reconciliationId, movementId: id, isAdjustment: 0 })
+    }
+    if (adjustmentId) {
+      batch.set(doc(itemsCol(), `${reconciliationId}_${adjustmentId}`), { reconciliationId, movementId: adjustmentId, isAdjustment: 1 })
+    }
+    await batch.commit()
+    await patchMovementFields(uniqueIds.map((id) => ({
+      id,
+      data: { status: 'CONCILIADO', reconciliationId, pairId: reconciliationId },
+    })))
+    if (adjustmentDoc) await upsertMovementDocs([adjustmentDoc])
+    await verifyReconciliationPersisted(reconciliationId, uniqueIds, adjustmentId)
+  } catch (error) {
+    await rollbackReconciliationWrites(reconciliationId, uniqueIds, adjustmentId).catch(() => {})
+    throw error instanceof Error
+      ? error
+      : new Error('No se pudo completar la conciliación; use reparar huérfanos si persiste el problema')
   }
-  if (adjustmentId) {
-    batch.set(doc(itemsCol(), `${reconciliationId}_${adjustmentId}`), { reconciliationId, movementId: adjustmentId, isAdjustment: 1 })
-  }
-  await batch.commit()
-  await patchMovementFields(uniqueIds.map((id) => ({
-    id,
-    data: { status: 'CONCILIADO', reconciliationId, pairId: reconciliationId },
-  })))
-  if (adjustmentDoc) await upsertMovementDocs([adjustmentDoc])
   await recordAudit('CONCILIAR', `Conciliación ${reconciliationId}: ${rows.length} partidas${adjustmentId ? `, ajuste ${adjustmentId}` : ''}`)
   return { reconciliationId, movementCount: rows.length, adjustmentId, differenceCents: difference }
 }
@@ -356,15 +436,22 @@ export async function firestoreReversePartial(id: number, movementIds: number[],
   if (balanceSummary(remaining).differenceCents !== 0) {
     throw new Error('La reversión parcial dejaría la conciliación desbalanceada; revierta el grupo completo')
   }
+  await patchMovementFields(selectedIds.map((movementId) => ({
+    id: movementId,
+    data: { status: 'PENDIENTE', reconciliationId: null, pairId: null },
+  })))
+  for (const movementId of selectedIds) {
+    const verified = await getDocFromServer(doc(movementsCol(), String(movementId)))
+    const data = verified.data()
+    if (!verified.exists() || data?.status !== 'PENDIENTE' || data?.reconciliationId != null || data?.pairId != null) {
+      throw new Error(`No se pudo revertir la partida ${movementId} en el servidor`)
+    }
+  }
   const batch = writeBatch(getFirestoreDb())
   for (const movementId of selectedIds) {
     batch.delete(doc(itemsCol(), `${id}_${movementId}`))
   }
   await batch.commit()
-  await patchMovementFields(selectedIds.map((movementId) => ({
-    id: movementId,
-    data: { status: 'PENDIENTE', reconciliationId: null, pairId: null },
-  })))
   await recordAudit('DESCONCILIAR', `Conciliación ${id}: reversión parcial de ${selectedIds.length} partidas. ${reason.trim()}`)
   return { reconciliationId: id, restored: selectedIds.length, partial: true }
 }
@@ -564,6 +651,13 @@ export async function firestoreApi<T>(path: string, options?: RequestInit): Prom
       parsed.adjustment,
       parsed.mode === 'AUTOMATICA' ? 'AUTOMATICA' : 'MANUAL',
     ) as Promise<T>
+  }
+  if (path === '/api/reconciliaciones/huerfanos' && method === 'GET') {
+    const orphans = await firestoreListOrphanReconciledMovements()
+    return { count: orphans.length, ids: orphans.map((row) => row.id) } as T
+  }
+  if (path === '/api/reconciliaciones/reparar-huerfanos' && method === 'POST') {
+    return firestoreRepairOrphans() as Promise<T>
   }
   if (path.match(/^\/api\/reconciliaciones\/\d+$/)) {
     const id = Number(path.split('/')[3])
