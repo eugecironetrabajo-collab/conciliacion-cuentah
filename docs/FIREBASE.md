@@ -80,10 +80,39 @@ La app queda en `https://<project-id>.web.app`. Uso diario: [`docs/USO_DIARIO_NU
 
 ## 5. Cupos Spark (orientativo)
 
-- Firestore: lecturas/escrituras diarias limitadas (suficiente para un equipo pequeño).
-- Hosting: tráfico moderado incluido.
+Firebase Spark limita **operaciones diarias** en Firestore (no confundir con “cantidad de movimientos contables”). En la consola, **Uso y facturación → Cloud Firestore**:
 
-Si se superan los cupos, use el rollback SQLite (`v1-sqlite-stable`) en WSL o VPS; no es obligatorio pagar Firebase.
+| Operación | Tope orientativo (Spark) |
+|-----------|---------------------------|
+| **Escrituras** | ~20.000 / día |
+| **Lecturas** | ~50.000 / día |
+
+La cuota **se reinicia cada día** (zona horaria de facturación de Firebase, p. ej. GMT-8). Si el contador de escrituras llega al 100 %, **nuevos guardados fallan o la app deja de persistir** hasta el reset; al día siguiente vuelve a responder.
+
+### Síntomas habituales
+
+- Importaciones o conciliaciones que “no guardan” o devuelven error de red/cuota.
+- Consola Firebase con **Operaciones de escritura** en rojo o ~100 %.
+
+### Qué reduce el uso en MEC
+
+Desde la versión con escrituras incrementales, la app **no reescribe todos los movimientos** en cada importación o conciliación:
+
+- **Reimportar el mayor** cuando todo es duplicado → **0 escrituras** de movimientos (solo lecturas al cargar estado).
+- **Conciliar un grupo** → solo parches en las partidas del grupo (+ ajuste si aplica), no N escrituras por el total en base.
+
+Eliminar/restaurar partidas ya usaba parches (1 escritura por movimiento).
+
+### Si aún se agota el cupo
+
+- Evitar reimportar archivos enteros repetidas veces el mismo día sin necesidad.
+- Esperar al reset diario antes de seguir el cierre.
+- **Alternativa:** flujo local SQLite (`npm run dev` sin backend Firestore) con el tag `v1-sqlite-stable` en WSL/VPS; no mezcla datos con la nube automáticamente.
+- **Blaze** (pago por uso) sube los límites; no es obligatorio si el uso diario entra en Spark con las optimizaciones anteriores.
+
+Los duplicados históricos cargados **antes** del arreglo de deduplicación del libro **no se borran solos**; hay que eliminar manualmente las partidas pendientes repetidas en la UI.
+
+Hosting Spark incluye tráfico moderado; Authentication con pocos usuarios no suele ser el cuello de botella frente a Firestore.
 
 ## 6. Seguridad
 

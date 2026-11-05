@@ -24,7 +24,7 @@ import { filterMovements, parseMovementQuery } from '../../../src/movement-filte
 import { loadDate } from '../../../src/load-date.js'
 import type { AdjustmentInput, ImportRow, Movement, Origin, ReconciliationRecord } from '../../../src/types.js'
 import { getFirebaseAuth, getFirestoreDb } from '../firebase-app.js'
-import { importFingerprint, importRowsIntoState, movementValues, parseFilesForOrigin } from './import-batches.js'
+import { importFingerprint, importRowsIntoState, parseFilesForOrigin } from './import-batches.js'
 import { normalizeAssignee } from '../../../src/assignees.js'
 import { isFirestoreMovementListRequest } from './firestore-api-routes.js'
 import { type MovementDoc, movementsFromFirestoreDocs } from './firestore-movement-doc.js'
@@ -74,16 +74,22 @@ async function patchMovementFields(
   })
 }
 
-async function saveAllMovements(rows: MovementDoc[]) {
-  const existing = await getDocsFromServer(movementsCol())
-  const ids = new Set(rows.map((r) => String(r.id)))
+async function upsertMovementDocs(rows: MovementDoc[]) {
+  if (!rows.length) return
   await commitMovementWrites((add) => {
-    for (const d of existing.docs) {
-      if (!ids.has(d.id)) add((batch) => batch.delete(d.ref))
-    }
     for (const row of rows) {
       const { id, ...data } = row
       add((batch) => batch.set(doc(movementsCol(), String(id)), data))
+    }
+  })
+}
+
+async function deleteMovementIds(ids: number[]) {
+  const unique = [...new Set(ids)]
+  if (!unique.length) return
+  await commitMovementWrites((add) => {
+    for (const id of unique) {
+      add((batch) => batch.delete(doc(movementsCol(), String(id))))
     }
   })
 }
@@ -144,7 +150,7 @@ export async function ensureDemoSeeded() {
   if (rows.length) return
   const { movements } = importRowsIntoState([], [{ name: 'demo', rows: DEMO_ROWS }])
   const withFp = movements.map((m) => ({ ...m, fingerprint: m.fingerprint ?? importFingerprint(m) }))
-  await saveAllMovements(withFp)
+  await upsertMovementDocs(withFp)
   const maxId = withFp.reduce((max, row) => Math.max(max, row.id), 0)
   await setDoc(metaDoc(), { movement: maxId, reconciliation: 0, audit: 0 }, { merge: true })
 }
@@ -246,7 +252,7 @@ export async function firestoreConfirmReconciliation(
   adjustment?: AdjustmentInput,
   mode: 'MANUAL' | 'AUTOMATICA' = 'MANUAL',
 ) {
-  let all = await loadAllMovements()
+  const all = await loadAllMovements()
   const uniqueIds = [...new Set(movementIds)]
   const rows = all.filter((r) => uniqueIds.includes(r.id))
   if (rows.length !== uniqueIds.length || rows.some((r) => r.status !== 'PENDIENTE')) {
@@ -260,12 +266,11 @@ export async function firestoreConfirmReconciliation(
     throw new Error('Explique el motivo de la diferencia contable')
   }
 
-  let adjustmentId: number | null = null
+  let adjustmentDoc: MovementDoc | null = null
   if (difference !== 0) {
     const [adjId] = await nextIds('movement')
-    adjustmentId = adjId
     const date = adjustment?.date || rows.map((r) => r.date).sort().at(-1)!
-    all.push({
+    adjustmentDoc = {
       id: adjId,
       origin: 'LIBRO',
       status: 'PENDIENTE',
@@ -285,12 +290,9 @@ export async function firestoreConfirmReconciliation(
       reconciliationId,
       isAdjustment: true,
       fingerprint: `AJUSTE|${reconciliationId}|${Date.now()}`,
-    })
+    }
   }
-
-  all = all.map((row) => uniqueIds.includes(row.id)
-    ? { ...row, status: 'CONCILIADO' as const, reconciliationId, pairId: reconciliationId }
-    : row)
+  const adjustmentId = adjustmentDoc?.id ?? null
 
   await setDoc(doc(reconciliationsCol(), String(reconciliationId)), {
     status: 'ACTIVA',
@@ -309,7 +311,11 @@ export async function firestoreConfirmReconciliation(
     batch.set(doc(itemsCol(), `${reconciliationId}_${adjustmentId}`), { reconciliationId, movementId: adjustmentId, isAdjustment: 1 })
   }
   await batch.commit()
-  await saveAllMovements(all)
+  await patchMovementFields(uniqueIds.map((id) => ({
+    id,
+    data: { status: 'CONCILIADO', reconciliationId, pairId: reconciliationId },
+  })))
+  if (adjustmentDoc) await upsertMovementDocs([adjustmentDoc])
   await recordAudit('CONCILIAR', `Conciliación ${reconciliationId}: ${rows.length} partidas${adjustmentId ? `, ajuste ${adjustmentId}` : ''}`)
   return { reconciliationId, movementCount: rows.length, adjustmentId, differenceCents: difference }
 }
@@ -318,18 +324,8 @@ export async function firestoreReverseReconciliation(id: number, reason: string)
   if (!reason.trim()) throw new Error('Indique el motivo de la reversión')
   const reconciliation = await getReconciliationRecord(id)
   if (!reconciliation || reconciliation.status !== 'ACTIVA') throw new Error('La conciliación no está activa')
-  let all = await loadAllMovements()
   const original = reconciliation.movements.filter((r) => !r.isAdjustment)
-
-  all = all.map((row) => {
-    if (original.some((o) => o.id === row.id)) {
-      return { ...row, status: 'PENDIENTE' as const, reconciliationId: null, pairId: null }
-    }
-    if (row.isAdjustment && reconciliation.movements.some((m) => m.id === row.id)) {
-      return { ...row, status: 'ELIMINADO' as const }
-    }
-    return row
-  })
+  const adjustmentRows = reconciliation.movements.filter((r) => r.isAdjustment)
 
   await setDoc(doc(reconciliationsCol(), String(id)), {
     ...((await getDoc(doc(reconciliationsCol(), String(id)))).data()),
@@ -337,7 +333,13 @@ export async function firestoreReverseReconciliation(id: number, reason: string)
     reversedAt: new Date().toISOString(),
     reversalReason: reason.trim(),
   }, { merge: true })
-  await saveAllMovements(all)
+  await patchMovementFields([
+    ...original.map((row) => ({
+      id: row.id,
+      data: { status: 'PENDIENTE', reconciliationId: null, pairId: null },
+    })),
+    ...adjustmentRows.map((row) => ({ id: row.id, data: { status: 'ELIMINADO' } })),
+  ])
   await recordAudit('DESCONCILIAR', `Conciliación ${id}: ${reason.trim()}`)
   return { reconciliationId: id, restored: original.length }
 }
@@ -354,16 +356,15 @@ export async function firestoreReversePartial(id: number, movementIds: number[],
   if (balanceSummary(remaining).differenceCents !== 0) {
     throw new Error('La reversión parcial dejaría la conciliación desbalanceada; revierta el grupo completo')
   }
-  let all = await loadAllMovements()
-  all = all.map((row) => selectedIds.includes(row.id)
-    ? { ...row, status: 'PENDIENTE' as const, reconciliationId: null, pairId: null }
-    : row)
   const batch = writeBatch(getFirestoreDb())
   for (const movementId of selectedIds) {
     batch.delete(doc(itemsCol(), `${id}_${movementId}`))
   }
   await batch.commit()
-  await saveAllMovements(all)
+  await patchMovementFields(selectedIds.map((movementId) => ({
+    id: movementId,
+    data: { status: 'PENDIENTE', reconciliationId: null, pairId: null },
+  })))
   await recordAudit('DESCONCILIAR', `Conciliación ${id}: reversión parcial de ${selectedIds.length} partidas. ${reason.trim()}`)
   return { reconciliationId: id, restored: selectedIds.length, partial: true }
 }
@@ -426,7 +427,8 @@ export async function firestorePurge(ids: number[]) {
 
 export async function firestoreImport(origin: 'banco' | 'libro', files: File[]) {
   const parsed = await parseFilesForOrigin(origin, files)
-  let all = await loadAllMovements(true)
+  const all = await loadAllMovements(true)
+  const beforeById = new Map(all.map((row) => [row.id, row]))
   const importFiles = parsed.map((file) => ({
     name: file.name,
     rows: file.rows,
@@ -434,15 +436,24 @@ export async function firestoreImport(origin: 'banco' | 'libro', files: File[]) 
   const { results, movements, cleanedIds } = importRowsIntoState(all, importFiles, {
     terminalSummary: parsed.some((f) => f.format === 'terminal-summary'),
   })
-  if (cleanedIds.length) {
-    all = all.filter((r) => !cleanedIds.includes(r.id))
+  const newDocs = results
+    .flatMap((r) => r.newMovements)
+    .map((m) => ({ ...m, fingerprint: m.fingerprint ?? importFingerprint(m) }))
+  await deleteMovementIds(cleanedIds)
+  await upsertMovementDocs(newDocs)
+  const dealerPatches = movements
+    .filter((row) => {
+      const prev = beforeById.get(row.id)
+      return prev && prev.dealer !== row.dealer
+    })
+    .map((row) => ({ id: row.id, data: { dealer: row.dealer } }))
+  await patchMovementFields(dealerPatches)
+  if (newDocs.length) {
+    const meta = await getDoc(metaDoc())
+    const prev = Number(meta.data()?.movement ?? 0)
+    const maxId = newDocs.reduce((max, row) => Math.max(max, row.id), 0)
+    if (maxId > prev) await setDoc(metaDoc(), { movement: maxId }, { merge: true })
   }
-  await saveAllMovements(movements.map((m) => ({
-    ...m,
-    fingerprint: m.fingerprint ?? importFingerprint(m),
-  })))
-  const maxId = movements.reduce((max, row) => Math.max(max, row.id), 0)
-  await setDoc(metaDoc(), { movement: maxId }, { merge: true })
   const filesResult = parsed.map((file, index) => ({
     name: file.name,
     inserted: results[index]?.inserted ?? 0,
