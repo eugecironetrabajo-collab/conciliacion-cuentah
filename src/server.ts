@@ -10,6 +10,7 @@ import {
   currentUser,
   verifyLogin,
 } from './auth.js'
+import { movementsToReportCsv } from './report-csv.js'
 import {
   auditRows,
   confirmReconciliation,
@@ -255,14 +256,9 @@ app.get('/api/report', (req, res) => {
     from: queryString(req.query.desde),
     to: queryString(req.query.hasta),
   })
-  const headers = ['Fecha', 'Origen', 'Estado', 'Comprobante', 'Orden', 'Ref. 1', 'Ref. 2', 'Débito', 'Crédito', 'Observaciones', 'Responsable']
-  const csvRows = rows.map((row) => [
-    row.date, row.origin, row.status, row.receipt, row.orderNo, row.ref1, row.ref2,
-    (row.debitCents / 100).toFixed(2), (row.creditCents / 100).toFixed(2), row.notes, row.assignee,
-  ].map((value) => `"${String(value).replaceAll('"', '""')}"`).join(';'))
   res.setHeader('Content-Type', 'text/csv; charset=utf-8')
   res.setHeader('Content-Disposition', 'attachment; filename="conciliacion.csv"')
-  res.send(`\uFEFF${headers.join(';')}\n${csvRows.join('\n')}`)
+  res.send(movementsToReportCsv(rows))
 })
 
 const dist = resolve('dist')

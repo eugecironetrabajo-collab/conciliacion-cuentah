@@ -23,6 +23,7 @@ import { automaticProposal, balanceSummary } from '../../../src/reconcile.js'
 import { findOrphanReconciledMovements } from '../../../src/reconciliation-integrity.js'
 import { filterMovements, parseMovementQuery } from '../../../src/movement-filters.js'
 import { loadDate } from '../../../src/load-date.js'
+import { movementsToReportCsv } from '../../../src/report-csv.js'
 import type { AdjustmentInput, ImportRow, Movement, Origin, ReconciliationRecord } from '../../../src/types.js'
 import { getFirebaseAuth, getFirestoreDb } from '../firebase-app.js'
 import { importFingerprint, importRowsIntoState, parseFilesForOrigin } from './import-batches.js'
@@ -582,12 +583,7 @@ export async function firestoreAudit() {
 
 export async function firestoreReport(params: URLSearchParams) {
   const rows = await firestoreGetMovements(`?${params}`)
-  const headers = ['Fecha', 'Origen', 'Estado', 'Comprobante', 'Orden', 'Ref. 1', 'Ref. 2', 'Débito', 'Crédito', 'Observaciones', 'Responsable']
-  const csvRows = rows.map((row) => [
-    row.date, row.origin, row.status, row.receipt, row.orderNo, row.ref1, row.ref2,
-    (row.debitCents / 100).toFixed(2), (row.creditCents / 100).toFixed(2), row.notes, row.assignee,
-  ].map((value) => `"${String(value).replaceAll('"', '""')}"`).join(';'))
-  return `\uFEFF${headers.join(';')}\n${csvRows.join('\n')}`
+  return movementsToReportCsv(rows)
 }
 
 export async function firestoreApi<T>(path: string, options?: RequestInit): Promise<T> {

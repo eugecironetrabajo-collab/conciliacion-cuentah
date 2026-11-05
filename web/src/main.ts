@@ -1146,7 +1146,7 @@ function renderReports(root: HTMLElement) {
   root.innerHTML = `
     ${heading('Exportación', 'Reportes', 'Descargue movimientos para análisis o archivo.')}
     <section class="panel report-card">
-      <div><span class="report-icon">↗</span><h2>Reporte de movimientos</h2><p>El archivo CSV es compatible con Excel e incluye importes, referencias y el responsable pendiente.</p></div>
+      <div><span class="report-icon">↗</span><h2>Reporte de movimientos</h2><p>El CSV incluye código terminal, terminal/cuenta, Cta. pers., importes, referencias, conciliación y responsable.</p></div>
       <form id="report-form" class="report-form">
         <label>Estado<select name="estado"><option value="">Todos</option><option>PENDIENTE</option><option>CONCILIADO</option></select></label>
         <label>Origen<select name="origen"><option value="">Todos</option><option>BANCO</option><option>LIBRO</option></select></label>
