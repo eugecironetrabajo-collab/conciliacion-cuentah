@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer'
-import { bankBusinessKey, parseBankFile, parseBookFile, type BankMatchFields } from '../../../src/importers.js'
+import { bankBusinessKey, bankMovementAlreadyExists, parseBankFile, parseBookFile, type BankMatchFields } from '../../../src/importers.js'
 import type { ImportRow, Movement } from '../../../src/types.js'
 import { loadDate } from '../../../src/load-date.js'
 import { accountEnding, bookFingerprint, bookTerminal } from '../../../src/terminals.js'
@@ -119,12 +119,10 @@ export function importRowsIntoState(
   const libroKeys = new Set(
     allRows.filter((row) => row.origin === 'LIBRO').map((row) => libroBusinessKey(row)),
   )
-  const bankKeys = new Set(
-    allRows.filter((row) => row.origin === 'BANCO' && row.status !== 'ELIMINADO').map((row) => bankBusinessKey(row)),
-  )
   const hasBank = files.some((file) => file.rows.some((row) => row.origin === 'BANCO'))
   const cleanedIds = hasBank ? cleanupCrossSourceBankDuplicates(allRows) : []
   let working: MovementDoc[] = allRows.filter((row) => !cleanedIds.includes(row.id))
+  const bankRows = working.filter((row) => row.origin === 'BANCO' && row.status !== 'ELIMINADO')
 
   const results = files.map((file) => {
     let inserted = 0
@@ -149,8 +147,7 @@ export function importRowsIntoState(
         continue
       }
       if (values.origin === 'BANCO') {
-        const businessKey = bankBusinessKey(values as BankMatchFields)
-        if (bankKeys.has(businessKey)) {
+        if (bankMovementAlreadyExists(bankRows, values as BankMatchFields & { notes?: string })) {
           skippedExisting += 1
           continue
         }
@@ -179,7 +176,7 @@ export function importRowsIntoState(
       }
       fingerprints.add(fp)
       if (values.origin === 'LIBRO') libroKeys.add(libroBusinessKey(row))
-      if (values.origin === 'BANCO') bankKeys.add(bankBusinessKey(values as BankMatchFields))
+      if (values.origin === 'BANCO') bankRows.push(movement)
       working.push(movement)
       newMovements.push(movement)
       inserted += 1

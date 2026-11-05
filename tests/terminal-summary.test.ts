@@ -95,6 +95,44 @@ test('terminal summary skips txt debit rows with padded order numbers', async ()
   assert.equal(db.listMovements({ origin: 'BANCO', dealer: '3550' }).length, 1)
 })
 
+test('terminal summary imports opposite-sign pair on same document after txt compensacion', async () => {
+  process.env.DB_PATH = join(mkdtempSync(join(tmpdir(), 'cuenta-h-')), 'conciliacion.db')
+  const db = await import('../src/db.js')
+
+  const compensacionCents = 72_251_506
+  const txt = [
+    'PEUGEOT'.padEnd(174, ' '),
+    'Tot Cliente ARP3599',
+    fixedLine(
+      '00103869807',
+      'SALDO DE COMPENSACION',
+      '00000000000,00',
+      '0000722515,06',
+      '261029',
+      'AB',
+    ),
+    '                                                    ** Tot. Cuenta 41110100',
+  ].join('\r\n')
+  const txtParsed = parseBankFile(Buffer.from(txt, 'latin1'), '3599.txt')
+  db.importBatches([{ name: '3599.txt', rows: txtParsed.rows }])
+  assert.equal(db.listMovements({ origin: 'BANCO', dealer: '3599' }).length, 1)
+
+  const excelBuffer = terminalWorkbook([
+    ['ARP3599', '103869807', 'AB', 46238, 'H', -compensacionCents / 100, 'ARS', 'SALDO DE COMPENSACION'],
+    ['ARP3599', '103869807', 'AB', 46238, 'H', compensacionCents / 100, 'ARS', ''],
+  ])
+  const excelParsed = parseBankFile(excelBuffer, '3599.xlsx')
+  const excelImport = db.importTerminalSummaryBatches([{ name: '3599.xlsx', rows: excelParsed.rows }])
+
+  assert.equal(excelImport[0]?.skippedExisting, 1)
+  assert.equal(excelImport[0]?.inserted, 1)
+  assert.equal(db.listMovements({ origin: 'BANCO', dealer: '3599', status: 'PENDIENTE' }).length, 2)
+  assert.equal(
+    db.listMovements({ origin: 'BANCO', dealer: '3599' }).some((row) => row.debitCents === compensacionCents && !row.notes),
+    true,
+  )
+})
+
 test('txt import skips movements already loaded from terminal summary', async () => {
   process.env.DB_PATH = join(mkdtempSync(join(tmpdir(), 'cuenta-h-')), 'conciliacion.db')
   const db = await import('../src/db.js')

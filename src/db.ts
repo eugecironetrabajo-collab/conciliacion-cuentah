@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { getAuditActor } from './auth.js'
 import type { AdjustmentInput, ImportRow, Movement, Origin, ReconciliationRecord } from './types.js'
 import { balanceSummary } from './reconcile.js'
-import { bankBusinessKey, type BankMatchFields } from './importers.js'
+import { bankBusinessKey, bankMovementAlreadyExists, type BankMatchFields } from './importers.js'
 import { bookFingerprint, bookTerminal, normalizeBookAmounts } from './terminals.js'
 
 const dbPath = resolve(process.env.DB_PATH ?? 'data/conciliacion.db')
@@ -191,13 +191,11 @@ const updateBankDealer = db.prepare(`
   WHERE fingerprint = @fingerprint AND origin = 'BANCO' AND dealer != @dealer
 `)
 
-const loadBankBusinessKeys = () => new Set(
-  (db.prepare(`
-    SELECT dealer, order_no AS orderNo, receipt, debit_cents AS debitCents, credit_cents AS creditCents
-    FROM movements
-    WHERE origin = 'BANCO' AND status != 'ELIMINADO'
-  `).all() as Array<BankMatchFields>).map((row) => bankBusinessKey(row)),
-)
+const loadBankMatchRows = () => db.prepare(`
+  SELECT dealer, order_no AS orderNo, receipt, debit_cents AS debitCents, credit_cents AS creditCents, notes
+  FROM movements
+  WHERE origin = 'BANCO' AND status != 'ELIMINADO'
+`).all() as Array<BankMatchFields & { notes: string }>
 
 export function cleanupCrossSourceBankDuplicates() {
   const rows = db.prepare(`
@@ -230,7 +228,7 @@ export function importBatches(files: Array<{ name: string; rows: ImportRow[] }>)
   const hasBank = files.some((file) => file.rows.some((row) => row.origin === 'BANCO'))
   const { cleaned } = hasBank ? cleanupCrossSourceBankDuplicates() : { cleaned: 0 }
   const results = db.transaction(() => {
-    const existingBankKeys = hasBank ? loadBankBusinessKeys() : null
+    const existingBankRows = hasBank ? loadBankMatchRows() : null
     const seen = new Set(
       (db.prepare('SELECT fingerprint FROM movements').all() as Array<{ fingerprint: string }>).map((row) => row.fingerprint),
     )
@@ -249,16 +247,15 @@ export function importBatches(files: Array<{ name: string; rows: ImportRow[] }>)
           duplicates += 1
           continue
         }
-        if (values.origin === 'BANCO' && existingBankKeys) {
-          const businessKey = bankBusinessKey(values)
-          if (existingBankKeys.has(businessKey)) {
+        if (values.origin === 'BANCO' && existingBankRows) {
+          if (bankMovementAlreadyExists(existingBankRows, values)) {
             skippedExisting += 1
             continue
           }
         }
         insertStatement.run(values)
         seen.add(values.fingerprint)
-        if (values.origin === 'BANCO' && existingBankKeys) existingBankKeys.add(bankBusinessKey(values))
+        if (values.origin === 'BANCO' && existingBankRows) existingBankRows.push(values)
         inserted += 1
       }
       return { name: file.name, inserted, duplicates, updatedDealers, skippedExisting, cleanedDuplicates: 0, total: file.rows.length }
@@ -271,13 +268,7 @@ export function importBatches(files: Array<{ name: string; rows: ImportRow[] }>)
 export function importTerminalSummaryBatches(files: Array<{ name: string; rows: ImportRow[] }>) {
   const { cleaned } = cleanupCrossSourceBankDuplicates()
   const results = db.transaction(() => {
-    const existingKeys = new Set(
-      (db.prepare(`
-        SELECT dealer, order_no AS orderNo, receipt, debit_cents AS debitCents, credit_cents AS creditCents
-        FROM movements
-        WHERE origin = 'BANCO' AND status != 'ELIMINADO'
-      `).all() as Array<BankMatchFields>).map((row) => bankBusinessKey(row)),
-    )
+    const existingRows = loadBankMatchRows()
     const seenFingerprints = new Set(
       (db.prepare('SELECT fingerprint FROM movements').all() as Array<{ fingerprint: string }>).map((row) => row.fingerprint),
     )
@@ -287,8 +278,7 @@ export function importTerminalSummaryBatches(files: Array<{ name: string; rows: 
       let skippedExisting = 0
       for (const row of file.rows) {
         const values = movementValues(row)
-        const businessKey = bankBusinessKey(values)
-        if (existingKeys.has(businessKey)) {
+        if (bankMovementAlreadyExists(existingRows, values)) {
           skippedExisting += 1
           continue
         }
@@ -298,7 +288,7 @@ export function importTerminalSummaryBatches(files: Array<{ name: string; rows: 
         }
         insertStatement.run(values)
         seenFingerprints.add(values.fingerprint)
-        existingKeys.add(businessKey)
+        existingRows.push(values)
         inserted += 1
       }
       return { name: file.name, inserted, duplicates, updatedDealers: 0, skippedExisting, cleanedDuplicates: 0, total: file.rows.length }

@@ -20,14 +20,49 @@ export type BankMatchFields = {
 
 export const normalizeBankDoc = (orderNo: string) => String(orderNo ?? '').replace(/\D/g, '').replace(/^0+/, '') || '0'
 
-export const bankAmountCents = (row: BankMatchFields) => (row.debitCents ?? 0) + (row.creditCents ?? 0)
-
 export const bankBusinessKey = (row: BankMatchFields) => [
   String(row.dealer ?? '6'),
   normalizeBankDoc(row.orderNo ?? ''),
   String(row.receipt ?? '').trim(),
-  bankAmountCents(row),
+  row.debitCents ?? 0,
+  row.creditCents ?? 0,
 ].join('|')
+
+export type BankMatchRow = BankMatchFields & { notes?: string }
+
+const bankAbsAmountCents = (row: BankMatchFields) => (row.debitCents ?? 0) + (row.creditCents ?? 0)
+
+const bankAbsKey = (row: BankMatchFields) => [
+  String(row.dealer ?? '6'),
+  normalizeBankDoc(row.orderNo ?? ''),
+  String(row.receipt ?? '').trim(),
+  bankAbsAmountCents(row),
+].join('|')
+
+const normalizedBankNotes = (notes: unknown) =>
+  String(notes ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().toLowerCase()
+
+/** True when a bank row from txt/resumen terminal is the same movement (incl. cruce débito txt ↔ crédito resumen). */
+export function matchesExistingBankMovement(existing: BankMatchRow, candidate: BankMatchRow) {
+  if (bankBusinessKey(existing) === bankBusinessKey(candidate)) return true
+  if (bankAbsKey(existing) !== bankAbsKey(candidate)) return false
+
+  const eDebit = existing.debitCents ?? 0
+  const eCredit = existing.creditCents ?? 0
+  const cDebit = candidate.debitCents ?? 0
+  const cCredit = candidate.creditCents ?? 0
+
+  const crossDebitCredit =
+    (eDebit > 0 && cCredit > 0 && eDebit === cCredit && eCredit === 0 && cDebit === 0)
+    || (eCredit > 0 && cDebit > 0 && eCredit === cDebit && eDebit === 0 && cCredit === 0)
+  if (!crossDebitCredit) return false
+
+  return normalizedBankNotes(existing.notes) === normalizedBankNotes(candidate.notes)
+}
+
+export function bankMovementAlreadyExists(existingRows: BankMatchRow[], candidate: BankMatchRow) {
+  return existingRows.some((row) => matchesExistingBankMovement(row, candidate))
+}
 
 const aliases: Record<string, string[]> = {
   date: ['fecha', 'fecha movimiento', 'fec mov'],

@@ -113,6 +113,59 @@ test('bank business key matches txt and terminal document numbers', () => {
   assert.equal(txtKey, terminalKey)
 })
 
+test('bank business key distinguishes debit and credit for same document amount', () => {
+  const debitKey = bankBusinessKey({
+    dealer: '3550',
+    orderNo: '103869807',
+    receipt: 'AB',
+    debitCents: 72_251_506,
+    creditCents: 0,
+  })
+  const creditKey = bankBusinessKey({
+    dealer: '3550',
+    orderNo: '103869807',
+    receipt: 'AB',
+    debitCents: 0,
+    creditCents: 72_251_506,
+  })
+  assert.notEqual(debitKey, creditKey)
+})
+
+test('bank cross-source duplicate requires matching notes for opposite columns', async () => {
+  const { matchesExistingBankMovement } = await import('../src/importers.js')
+  const txtCredit = {
+    dealer: '3550',
+    orderNo: '103869807',
+    receipt: 'AB',
+    debitCents: 0,
+    creditCents: 72_251_506,
+    notes: 'SALDO DE COMPENSACION',
+  }
+  const terminalCompensacion = { ...txtCredit }
+  const terminalOppositeEmpty = {
+    dealer: '3550',
+    orderNo: '103869807',
+    receipt: 'AB',
+    debitCents: 72_251_506,
+    creditCents: 0,
+    notes: '',
+  }
+  const terminalCrossTxtEncoding = {
+    dealer: '1337',
+    orderNo: '1600050529',
+    receipt: 'DA',
+    debitCents: 159_684_545,
+    creditCents: 0,
+    notes: 'CISA - TRANSFERENCIA SALDOS CE (01)',
+  }
+  assert.equal(matchesExistingBankMovement(txtCredit, terminalCompensacion), true)
+  assert.equal(matchesExistingBankMovement(txtCredit, terminalOppositeEmpty), false)
+  assert.equal(matchesExistingBankMovement(
+    { ...txtCredit, dealer: '1337', orderNo: '1600050529', receipt: 'DA', debitCents: 0, creditCents: 159_684_545, notes: 'CISA - TRANSFERENCIA SALDOS CE (01)' },
+    terminalCrossTxtEncoding,
+  ), true)
+})
+
 test('reimporting bank files updates dealer on duplicates', async () => {
   process.env.DB_PATH = join(mkdtempSync(join(tmpdir(), 'cuenta-h-')), 'conciliacion.db')
   const db = await import('../src/db.js')
