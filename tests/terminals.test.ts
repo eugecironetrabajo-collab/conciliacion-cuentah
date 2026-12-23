@@ -28,7 +28,7 @@ test('book terminals follow the account ending and bonuses can be shared', () =>
   assert.equal(bookTerminal('211112002001', 'DEBITO CUENTA H 3550').dealer, '3550')
   assert.equal(bookTerminal('211112006007', 'AFACTURA consultoria').dealer, '3831')
   assert.equal(bookTerminal('211112006007', 'BONIF.VOLUMEN AC').dealer, '3831,3847')
-  assert.equal(bookTerminal('211112006001', 'Movimiento').skip, true)
+  assert.equal(bookTerminal('211112006001', 'Movimiento').skip, false)
   assert.deepEqual(normalizeBookAmounts(0, -175_274_173), { debitCents: 175_274_173, creditCents: 0 })
   assert.deepEqual(normalizeBookAmounts(-50, 20), { debitCents: 0, creditCents: 70 })
   assert.equal(movementLabel('BANCO', '1337', '41110100'), '1337 · Peugeot Pergamino')
@@ -44,10 +44,12 @@ test('ignored account endings are reported and not imported', () => {
     line('211112006001', 'Doc. AFACTURA 11', 80, ''),
     line('211112013007', 'Doc. ANC 12', '', 40),
   ]), 'mayor.xls')
-  assert.equal(parsed.rows.length, 1)
+  assert.equal(parsed.rows.length, 2)
   assert.equal(parsed.rows[0]?.dealer, '1337')
-  assert.equal(parsed.errors.length, 2)
-  assert.match(parsed.errors[0] ?? '', /006001/)
+  assert.equal(parsed.rows[1]?.sector, '211112006001')
+  assert.equal(parsed.rows[1]?.debitCents, 8000)
+  assert.equal(parsed.errors.length, 1)
+  assert.match(parsed.errors[0] ?? '', /013007/)
 })
 
 test('combined statuses and permanent deletion keep reconciled movements', async () => {

@@ -13,7 +13,7 @@
 
 No importar filas con estas terminaciones (últimos 6 dígitos de cuenta mayor):
 
-- `006001`, `012001`, `012007`, `013001`, `013007`
+- `012001`, `012007`, `013001`, `013007` (la terminación `006001` **sí** se importa; dealer desde `Cta.pers.` si no hay regla fija)
 
 ## Terminación → dealer (libro)
 
@@ -43,7 +43,7 @@ Tomados de [`tests/terminals.test.ts`](../../../tests/terminals.test.ts):
 - Cuenta `211112002001`, concepto `DEBITO CUENTA H 3550` → dealer `3550` (un solo código en concepto)
 - Cuenta `211112002001`, concepto `Doc. ANC 4714` → dealer `1337,3550`
 - Cuenta `211112006007`, concepto `BONIF.VOLUMEN AC` → dealer `3831,3847`
-- Cuenta `211112006001` → omitida en importación
+- Cuenta `211112006001` → se importa (`dealer` vacío en regla → usa `Cta.pers.` del Excel, p. ej. `6`)
 
 ## Dealers compuestos en UI
 

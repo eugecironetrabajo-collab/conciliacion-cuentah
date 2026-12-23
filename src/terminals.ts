@@ -5,7 +5,7 @@ export const TERMINALS = [
   { code: '3847', label: 'Citroën Trelew' },
 ] as const
 
-const IGNORED_ENDINGS = new Set(['006001', '012001', '012007', '013001', '013007'])
+const IGNORED_ENDINGS = new Set(['012001', '012007', '013001', '013007'])
 
 export const accountEnding = (account: string) => account.replace(/\D/g, '').slice(-6)
 

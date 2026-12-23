@@ -25,15 +25,16 @@ try {
 }
 
 const config = JSON.parse(raw)
+const sdk = config.sdkConfig ?? config
 const lines = [
   '# Generado por npm run firebase:pull-env',
   'VITE_BACKEND=firestore',
-  `VITE_FIREBASE_API_KEY=${config.sdkConfig.apiKey}`,
-  `VITE_FIREBASE_AUTH_DOMAIN=${config.sdkConfig.authDomain}`,
-  `VITE_FIREBASE_PROJECT_ID=${config.sdkConfig.projectId}`,
-  `VITE_FIREBASE_STORAGE_BUCKET=${config.sdkConfig.storageBucket}`,
-  `VITE_FIREBASE_MESSAGING_SENDER_ID=${config.sdkConfig.messagingSenderId}`,
-  `VITE_FIREBASE_APP_ID=${config.sdkConfig.appId}`,
+  `VITE_FIREBASE_API_KEY=${sdk.apiKey}`,
+  `VITE_FIREBASE_AUTH_DOMAIN=${sdk.authDomain}`,
+  `VITE_FIREBASE_PROJECT_ID=${sdk.projectId}`,
+  `VITE_FIREBASE_STORAGE_BUCKET=${sdk.storageBucket}`,
+  `VITE_FIREBASE_MESSAGING_SENDER_ID=${sdk.messagingSenderId}`,
+  `VITE_FIREBASE_APP_ID=${sdk.appId}`,
   'VITE_FIREBASE_EMULATOR=false',
   '',
 ]
