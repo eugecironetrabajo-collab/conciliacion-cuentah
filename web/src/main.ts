@@ -1,8 +1,8 @@
 import './style.css'
 import { ASSIGNEE_OPTIONS } from '../../src/assignees.js'
-import { columnAmountCents, matchesConcept, nextSort, referenceOne, sortableAmountCents, sortMovements, type ColumnSort, type SortKey } from '../../src/reconcile.js'
+import { automaticProposal, columnAmountCents, matchesConcept, nextSort, referenceOne, sortableAmountCents, sortMovements, type ColumnSort, type SortKey } from '../../src/reconcile.js'
 import { TERMINALS, movementLabel } from '../../src/terminals.js'
-import { api, escapeHtml as esc, getMovements, getSession, isFirestoreBackend, login, logout, money, shortDate, type Candidate, type Movement, type Reconciliation } from './api'
+import { api, escapeHtml as esc, getMovements, getSession, isFirestoreBackend, login, logout, money, shortDate, type Movement, type Reconciliation } from './api'
 import { setupColumnResize, setupQuadrantSplitter } from './resize.js'
 
 const isFormField = (target: EventTarget | null) => {
@@ -805,6 +805,29 @@ async function renderReconcile(root: HTMLElement) {
   const selectedPending = new Set<number>()
   const stagedSelection = new Set<number>()
 
+  const rowIds = () => new Set(rows.map((row) => row.id))
+  const getStagedRows = (): Movement[] => rows.filter((row) => staged.has(row.id))
+  const pruneStaged = (): void => {
+    const ids = rowIds()
+    for (const id of staged) {
+      if (!ids.has(id)) staged.delete(id)
+    }
+    for (const id of stagedSelection) {
+      if (!ids.has(id)) stagedSelection.delete(id)
+    }
+  }
+  const reloadPendingRows = async (): Promise<void> => {
+    const params = new URLSearchParams({ estado: 'PENDIENTE' })
+    const value = (id: string) => (document.querySelector(id) as HTMLInputElement | HTMLSelectElement).value
+    const filters = [['dealer', value('#r-dealer')], ['sector', value('#r-sector')], ['desde', value('#r-from')], ['hasta', value('#r-to')]]
+    filters.forEach(([key, filterValue]) => { if (filterValue) params.set(key, filterValue) })
+    rows = await getMovements(`?${params}`)
+    pruneStaged()
+    selectedPending.clear()
+  }
+  const reconcileError = (error: unknown) =>
+    toast(error instanceof Error ? error.message : 'No se pudo guardar la conciliación', 'error')
+
   root.innerHTML = `
     ${heading('Mesa de trabajo', 'Conciliar partidas', 'Seleccione varias líneas y use Enter o los botones para moverlas entre cuadrantes.', `
       <button class="button secondary" id="auto-preview">Búsqueda automática</button>
@@ -867,6 +890,7 @@ async function renderReconcile(root: HTMLElement) {
   }
 
   const draw = () => {
+    pruneStaged()
     const concept = (document.querySelector<HTMLInputElement>('#r-concepto')?.value ?? '')
     const available = sortMovements(
       rows.filter((row) => !staged.has(row.id) && matchesConcept(row.notes, concept)),
@@ -918,7 +942,7 @@ async function renderReconcile(root: HTMLElement) {
 
   const drawStaged = () => {
     const grid = document.querySelector('#staged-grid')!
-    const stagedRows = sortMovements(rows.filter((row) => staged.has(row.id)), stagedSort)
+    const stagedRows = sortMovements(getStagedRows(), stagedSort)
     paintSortButtons(root, 'staged', stagedSort)
     grid.innerHTML = stagedRows.length ? stagedRows.map((row) => `<tr class="staged-line ${stagedSelection.has(row.id) ? 'selected' : ''}" data-staged-line="${row.id}" tabindex="0">
       ${ledgerRow(row).replace(/^<tr[^>]*>|<\/tr>$/g, '')}
@@ -990,24 +1014,48 @@ async function renderReconcile(root: HTMLElement) {
     setupQuadrantSplitter(topLedger, bottomLedger, splitter, 'cuenta-h:quadrant-heights')
   }
   document.querySelector('#auto-preview')!.addEventListener('click', async () => {
-    const proposal = await api<Candidate[]>('/api/reconcile/preview', { method: 'POST', body: '{}' })
-    proposal.forEach((pair) => {
-      pair.movementIds.forEach((id) => staged.add(id))
-    })
-    stagedAutomatically = true
-    draw()
-    toast(`${proposal.length * 2} partida(s) preparadas. Revise antes de confirmar.`)
+    try {
+      await reloadPendingRows()
+      staged.clear()
+      stagedSelection.clear()
+      const ids = rowIds()
+      const proposal = automaticProposal(rows)
+      for (const pair of proposal) {
+        for (const id of pair.movementIds) {
+          if (ids.has(id)) staged.add(id)
+        }
+      }
+      stagedAutomatically = true
+      draw()
+      const partidas = getStagedRows().length
+      const pares = proposal.length
+      const detail = pares > 0 ? `${pares} ${pares === 1 ? 'par' : 'pares'} · ${partidas} partida(s)` : `${partidas} partida(s)`
+      toast(`${detail} preparadas. Revise antes de confirmar.`)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'No se pudo ejecutar la búsqueda automática', 'error')
+    }
   })
   document.querySelector('#confirm-all')!.addEventListener('click', async () => {
-    const stagedRows = rows.filter((row) => staged.has(row.id))
+    pruneStaged()
+    const stagedRows = getStagedRows()
     const debits = stagedRows.reduce((sum, row) => sum + row.debitCents, 0)
     const credits = stagedRows.reduce((sum, row) => sum + row.creditCents, 0)
     const difference = debits - credits
     if (difference === 0) {
-      if (!confirm(`¿Confirmar ${staged.size} partidas como una sola conciliación?`)) return
-      await saveReconciliation()
+      if (!confirm(`¿Confirmar ${stagedRows.length} partidas como una sola conciliación?`)) return
+      try {
+        await saveReconciliation()
+      } catch (error) {
+        reconcileError(error)
+      }
     } else {
-      openAdjustmentModal(difference, saveReconciliation)
+      openAdjustmentModal(difference, async (adjustment) => {
+        try {
+          await saveReconciliation(adjustment)
+        } catch (error) {
+          reconcileError(error)
+        }
+      })
     }
   })
   bindSortButtons(root, (button) => {
@@ -1020,30 +1068,26 @@ async function renderReconcile(root: HTMLElement) {
   document.querySelector('#r-concepto')!.addEventListener('input', () => draw())
   document.querySelector('#r-aplicar')!.addEventListener('click', async () => {
     try {
-      const params = new URLSearchParams({ estado: 'PENDIENTE' })
-      const value = (id: string) => (document.querySelector(id) as HTMLInputElement | HTMLSelectElement).value
-      const filters = [['dealer', value('#r-dealer')], ['sector', value('#r-sector')], ['desde', value('#r-from')], ['hasta', value('#r-to')]]
-      filters.forEach(([key, filterValue]) => { if (filterValue) params.set(key, filterValue) })
-      rows = await getMovements(`?${params}`)
-      selectedPending.clear()
+      await reloadPendingRows()
       draw()
     } catch (error) {
       toast(error instanceof Error ? error.message : 'No se pudo buscar', 'error')
     }
   })
   document.querySelector('#refresh')!.addEventListener('click', async () => {
-    const params = new URLSearchParams({ estado: 'PENDIENTE' })
-    const value = (id: string) => (document.querySelector(id) as HTMLInputElement | HTMLSelectElement).value
-    const filters = [['dealer', value('#r-dealer')], ['sector', value('#r-sector')], ['desde', value('#r-from')], ['hasta', value('#r-to')]]
-    filters.forEach(([key, filterValue]) => { if (filterValue) params.set(key, filterValue) })
-    rows = await getMovements(`?${params}`)
-    draw()
+    try {
+      await reloadPendingRows()
+      draw()
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'No se pudo actualizar', 'error')
+    }
   })
   const saveReconciliation = async (adjustment?: Record<string, string>) => {
+    const movementIds = getStagedRows().map((row) => row.id)
     const result = await api<{ reconciliationId: number }>('/api/reconcile', {
       method: 'POST',
       body: JSON.stringify({
-        movementIds: [...staged],
+        movementIds,
         adjustment,
         mode: stagedAutomatically ? 'AUTOMATICA' : 'MANUAL',
       }),
@@ -1076,12 +1120,16 @@ async function renderReconcile(root: HTMLElement) {
         toast('La explicación de la diferencia es obligatoria', 'error')
         return
       }
-      await save({
-        reason, date: value('#adj-date'), receipt: value('#adj-receipt'),
-        sector: value('#adj-sector'), orderNo: value('#adj-order'),
-        ref1: value('#adj-ref1'), ref2: value('#adj-ref2'),
-      })
-      close()
+      try {
+        await save({
+          reason, date: value('#adj-date'), receipt: value('#adj-receipt'),
+          sector: value('#adj-sector'), orderNo: value('#adj-order'),
+          ref1: value('#adj-ref1'), ref2: value('#adj-ref2'),
+        })
+        close()
+      } catch (error) {
+        reconcileError(error)
+      }
     })
   }
   draw()
